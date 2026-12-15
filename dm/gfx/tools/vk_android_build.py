@@ -428,7 +428,7 @@ def type2_sampler(name):
 # The texture half of such a handle: only its first word (handle & 0x3fff) is in c2. dmsh_build.py decode_tex tries both words of a typed handle against c2's tables,
 # and the second one, the sampler ID's word in the game's own uniform buffer, landed on a combined texture row whenever its byte offset was 0x20 + 8 r: The Witcher 3's
 # fp_t_cb720898_2002807C (texture c2 word 0x7C = separate texture 17, sampler ID at c[10] byte 40) was bound to combined slot 1 instead of slot 145, so its deferred
-# light pass read the game's 4x4 black texture in place of the half-resolution buffer whose .y scales all ambient light (shade near black); 2,127 bindings of 1,148 shaders (4.04d's library, 327c6383b614).
+# light pass read another texture (or none) in place of the screen-space shadow mask; 2,127 bindings of 1,148 shaders (4.04d's library, 327c6383b614).
 # → the texture slot (combined r, or DMSH_SEPTEX_SLOT0 + r), or None (not a type-2 handle, or a first word on no texture row)
 def type2_texture(name):
     if not type2_sampler(name): return None
@@ -1121,9 +1121,18 @@ def run_batch(batch, count=True, procs=None):
         recs = {k: (*loc[k], _rec(*loc[k])) for k in batch}
         ps_in = {p: PS_INPUTS[p] for k in batch for p in PAIRS.get(k, ()) if p in PS_INPUTS} if STAGE_OF[batch[0]] == 'vs' else None
         rs = procs.submit(worker_batch, batch, recs, ps_in).result()
-    for key, st, err, r, ps_in in rs:
-        if procs is not None and ps_in is not None: PS_INPUTS[key] = ps_in   # (a thread's finish set it in this process)
-        write_result(key, st, err, r, ps_in)
+    # PEANUTS begin: flush and rename once per batch (sync_results) instead of an os.fsync per shader (73,496 fsyncs on FINAL FANTASY RESONANCE).
+    if len(batch) == 1:
+        for key, st, err, r, ps_in in rs:
+            if procs is not None and ps_in is not None: PS_INPUTS[key] = ps_in   # (a thread's finish set it in this process)
+            write_result(key, st, err, r, ps_in)
+    else:
+        tmps = []
+        for key, st, err, r, ps_in in rs:
+            if procs is not None and ps_in is not None: PS_INPUTS[key] = ps_in
+            tmps.append((write_result(key, st, err, r, ps_in, sync=False), key))
+        sync_results(tmps)
+    # PEANUTS end
     if count: progress('translate', len(batch))
 
 
